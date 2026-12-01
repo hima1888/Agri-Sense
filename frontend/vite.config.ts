@@ -18,6 +18,9 @@ export default defineConfig({
     },
   },
   build: {
+    // The 3D twin chunk (three.js, ~975 kB) is loaded only when the Digital twin page opens,
+    // never on the other pages, so the default 500 kB warning does not apply to it.
+    chunkSizeWarningLimit: 1100,
     rollupOptions: {
       output: {
         manualChunks(id: string) {

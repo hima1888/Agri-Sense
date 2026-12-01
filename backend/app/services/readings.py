@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select, update
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.orm import Session
 
 from app.api.errors import UnprocessableError
@@ -143,6 +143,6 @@ def latest_per_sensor(db: Session, farm_id: int) -> dict[int, SensorReading]:
         .join(Sensor, Sensor.id == SensorReading.sensor_id)
         .where(Sensor.farm_id == farm_id)
         .order_by(SensorReading.sensor_id, SensorReading.recorded_at.desc())
-        .distinct(SensorReading.sensor_id)
+        .ext(distinct_on(SensorReading.sensor_id))
     ).all()
     return {r.sensor_id: r for r in rows}

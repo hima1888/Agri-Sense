@@ -28,6 +28,8 @@ exclude = [".venv", "migrations/versions"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+# Notice from FastAPI's own test client (test-only dependency); nothing in the app uses it.
+filterwarnings = ["ignore:Using `httpx` with `starlette.testclient` is deprecated"]
 
 [tool.coverage.run]
 source = ["app"]
