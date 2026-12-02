@@ -17,6 +17,7 @@ from tests.conftest import ClientFor
 FIX = Path(__file__).parents[1] / "fixtures"
 CORN = (FIX / "corn_rust_field.jpg").read_bytes()
 WHEAT = (FIX / "wheat_leaf_rust_field.jpg").read_bytes()
+POTATO = (FIX / "potato_late_blight_field.jpg").read_bytes()
 BANANA = (FIX / "banana.jpg").read_bytes()
 ORANGE_CANKER = (FIX / "orange_citrus_canker_fruit.jpg").read_bytes()
 ORANGE_HEALTHY = (FIX / "orange_healthy_fruit.jpg").read_bytes()
@@ -52,11 +53,15 @@ def fake_run(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 # --- routing ------------------------------------------------------------------------
-def test_routing_prefers_vit_and_uses_plantvillage_only_for_other_crops() -> None:
-    assert disease.model_for_crop("rice") is disease.VIT
-    assert disease.model_for_crop("corn") is disease.VIT  # both cover corn: ViT wins
-    assert disease.model_for_crop("potato") is disease.VIT
-    assert disease.model_for_crop("tomato") is disease.PLANTVILLAGE
+def test_routing_prefers_the_crops_own_field_model_then_vit_then_plantvillage() -> None:
+    for crop, key in (("apple", "leaf_apple"), ("grape", "leaf_grape"), ("corn", "leaf_maize"),
+                      ("peach", "leaf_peach"), ("potato", "leaf_potato")):  # fmt: skip
+        m = disease.model_for_crop(crop)
+        assert m is not None and m.key == key and m.leaf_gate == 0.80
+    assert disease.model_for_crop("rice") is disease.VIT  # its field model did worse on real photos
+    assert disease.model_for_crop("wheat") is disease.VIT
+    assert disease.model_for_crop("tomato") is disease.PLANTVILLAGE  # likewise
+    assert disease.PLANTVILLAGE.leaf_gate == 0.0
     assert disease.model_for_crop("kiwi") is None
     assert disease.normalise_crop("Maize") == "corn" and disease.normalise_crop(" Paddy ") == "rice"
 
@@ -95,7 +100,7 @@ def test_healthy_answer(fake_run: Any) -> None:
 def test_model_naming_another_crop_is_refused_not_rescored(fake_run: Any) -> None:
     # The tomato-as-potato failure seen in the smoke test.
     fake_run["p"] = lambda m: probs_for(m, {("potato", "Early blight"): 0.99})
-    r = disease.screen(CORN, "corn")
+    r = disease.screen(CORN, "rice")  # the crop ViT also knows potato classes
     assert r["outcome"] == "cannot_identify" and r["label"] is None
     assert "potato class" in r["reason"]
 
@@ -108,10 +113,10 @@ def test_invalid_class_is_refused(fake_run: Any) -> None:
 
 @pytest.mark.parametrize(("top", "second"), [(0.55, 0.10), (0.62, 0.45)])
 def test_low_confidence_or_small_margin_is_uncertain(fake_run: Any, top: float, second: float) -> None:
-    fake_run["p"] = lambda m: probs_for(m, {("corn", "Common rust"): top, ("corn", "Gray leaf spot"): second})
-    r = disease.screen(CORN, "corn")
-    assert r["outcome"] == "uncertain" and r["label"] == "Corn: Common rust" and r["severity"] is None
-    assert r["candidates"][1]["label"] == "Corn: Gray leaf spot"
+    fake_run["p"] = lambda m: probs_for(m, {("rice", "Brown spot"): top, ("rice", "Leaf blast"): second})
+    r = disease.screen(CORN, "rice")
+    assert r["outcome"] == "uncertain" and r["label"] == "Rice: Brown spot" and r["severity"] is None
+    assert r["candidates"][1]["label"] == "Rice: Leaf blast"
 
 
 def test_missing_or_unsupported_crop(fake_run: Any) -> None:
@@ -142,12 +147,36 @@ def test_checksum_mismatch_is_reported(monkeypatch: pytest.MonkeyPatch, tmp_path
 # --- real models ---------------------------------------------------------------------
 @needs_models
 def test_real_models_on_field_photos_and_produce() -> None:
-    # Known, documented behaviour (docs/DISEASE_MODELS.md): a field corn-rust photo slips through as a
-    # wrong "gray leaf spot" call; a wheat leaf-rust photo is refused; a banana is "not a leaf".
+    # Known, documented behaviour (docs/DISEASE_MODELS.md): the field corn-rust photo is "uncertain" with
+    # the maize model (the old ViT called it gray leaf spot at 92 %); the potato late-blight photo is found;
+    # a wheat leaf-rust photo is refused; a banana is "not a leaf".
     corn = disease.screen(CORN, "corn")
-    assert corn["outcome"] == "possible_disease" and corn["model"]["key"] == "crop_vit"
+    assert corn["outcome"] == "uncertain" and corn["model"]["key"] == "leaf_maize"
+    potato = disease.screen(POTATO, "potato")
+    assert (potato["outcome"], potato["label"]) == ("possible_disease", "Potato: Late Blight")
     assert disease.screen(WHEAT, "wheat")["outcome"] == "cannot_identify"
     assert disease.screen(BANANA, "rice")["outcome"] == "not_a_leaf"
+
+
+@pytest.mark.parametrize(("crop", "confidence", "refused"), [
+    ("grape", 0.65, False),  # field model: a weak produce label no longer refuses a leaf
+    ("grape", 0.85, True),  # a confident one still does
+    ("tomato", 0.35, True),  # PlantVillage keeps the strict gate (prevents false alarms on field photos)
+])  # fmt: skip
+def test_leaf_gate_depends_on_the_model(
+    fake_run: Any, monkeypatch: pytest.MonkeyPatch, crop: str, confidence: float, refused: bool
+) -> None:
+    monkeypatch.setattr(
+        recognizer,
+        "recognize",
+        lambda data, explain=True: {"outcome": "recognized", "label": "fig", "confidence": confidence},
+    )
+    fake_run["p"] = lambda m: probs_for(m, {(crop, None): 0.9})
+    r = disease.screen(CORN, crop)
+    assert (r["outcome"] == "not_a_leaf") is refused
+    leaf = r["checks"][1]
+    assert leaf["rule"] == "looks_like_leaf" and leaf["passed"] is not refused
+    assert ("below the 80% needed" in leaf["detail"]) is (not refused)
 
 
 @pytest.fixture(autouse=True)
@@ -171,7 +200,10 @@ def test_models_endpoint(api: TestClient) -> None:
     info = ok(api.get(f"{V1}/vision/disease/models"))
     keys = [m["key"] for m in info["models"]]
     assert keys[:4] == ["crop_vit", "plantvillage", "orange_fruit", "fruit_effnet"]
-    assert len(info["models"]) == 16 and info["supported_crops"]["mango"] == "leaf_mango"
+    assert len(info["models"]) == 21 and info["supported_crops"]["mango"] == "leaf_mango"
+    assert (
+        info["supported_crops"]["grape"] == "leaf_grape" and info["supported_crops"]["corn"] == "leaf_maize"
+    )
     assert info["crop_groups"]["mango"] == "fruit" and info["crop_groups"]["okra"] == "vegetable"
     assert info["supported_fruits"] == {
         "apple": "fruit_effnet", "guava": "fruit_effnet", "mango": "fruit_effnet",
@@ -199,10 +231,10 @@ def test_screen_store_list_image_delete(
     )
 
     r = ok(screen(api, farm["id"], CORN, zone_id=zone["id"]), 201)  # crop taken from the zone
-    assert (r["crop"], r["crop_source"], r["model"]["key"]) == ("corn", "zone crop cycle", "crop_vit")
+    assert (r["crop"], r["crop_source"], r["model"]["key"]) == ("corn", "zone crop cycle", "leaf_maize")
     assert r["saved"] and r["model"]["id"]
     det = ok(api.get(f"{V1}/vision/disease-checks/{r['detection_id']}"))
-    assert det["explanation"]["model"]["name"] == "crop-leaf-diseases-vit" and det["explanation"]["checks"]
+    assert det["explanation"]["model"]["name"] == "maize-disease-convnext" and det["explanation"]["checks"]
     assert ok(api.get(f"{V1}/farms/{farm['id']}/vision/disease-checks"))["total"] == 1
     img = api.get(f"{V1}/vision/disease-checks/{det['id']}/image")
     assert img.status_code == 200 and img.headers["content-type"] == "image/jpeg"

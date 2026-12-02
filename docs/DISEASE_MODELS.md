@@ -208,3 +208,36 @@ Smoke test through the app (not an accuracy measurement):
 the photo, the result, how it was decided (checks and top classes), the disease, symptoms, causes, a 5-step action
 plan (confirm, manage now, prevent it coming back, sustainable practices, keep monitoring), when to seek advice and
 the limitations. The app shows a **Download report (PDF)** button on each result, in the history and on the report page.
+
+## Real-photo check and model switch (apple, grape, corn, peach, potato)
+
+Some leaves and fruits were "not detected". All 60 verified real photos (Wikimedia Commons, USDA/Bugwood and the
+fixtures, mostly field photos) were run through the app to find out why:
+
+* **"Not a leaf" refusals (13):** the ImageNet produce model called real leaves "squash", "fig", "banana" at only
+  24-65 %, which was enough to refuse them. Correct refusals (real fruit photos) were at 84-97 %.
+* **"Cannot identify" (10):** the PlantVillage lab-photo model (apple, grape, peach, tomato, ...) gave the chosen crop
+  under 6 % on field photos: it did not recognise them, so forcing an answer would only add wrong results.
+* **"Uncertain" (9):** below 60 %; only 2-3 of those guesses were right, so the thresholds stay.
+
+Fixes:
+
+1. Ten field-trained [ixrbhii](https://huggingface.co/ixrbhii) ConvNeXt models (CC BY 4.0; grape, corn, peach and
+   potato trained partly on the authors' own field photos) were converted and compared with the current model on the
+   same photos. Switched where they did better: **apple** (cedar rust found, was cannot identify), **grape** (black
+   rot and esca found, was 0 of 3), **corn** (northern leaf blight found; the old 92 % wrong call became uncertain),
+   **peach** (uncertain with the right best guess, was cannot identify) and **potato** (late blight found, was
+   cannot identify). Kept: **rice** (the ViT got 2 of 2, the new model 0), **tomato** (old 4 right and 0 wrong vs new
+   3 right and 1 wrong), **strawberry** (both right). Cherry and soybean have no real test photo, so they were not
+   switched. 21 new knowledge entries cover the new classes (`app/knowledge/field_models.py`).
+2. The leaf gate now depends on the model: field-trained models refuse a leaf only when the produce model is at least
+   80 % sure; PlantVillage keeps the strict rule, because without it a healthy tomato field leaf is called late blight.
+
+| 60 real photos | Before | After |
+|---|---|---|
+| Correct disease found | 19 | 26 |
+| Confident but wrong | 5 | 5 |
+| "Not a leaf" | 14 (13 wrong) | 7 (5 real fruit photos, 2 tomato kept strict on purpose) |
+| "Cannot identify" | 10 | 4 |
+
+Still wrong: grape Isariopsis leaf spot is called black rot (97 %); the apple black-rot close-up is called healthy.

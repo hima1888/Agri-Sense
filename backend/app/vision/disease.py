@@ -59,6 +59,12 @@ class DiseaseModel:
     pixels: str = "normalised"  # "normalised": /255 then (x - mean) / std, NCHW; "raw_nhwc": 0-255 RGB, NHWC
     resample: str = "bilinear"  # resize filter used by the model's own preprocessing
     output: str = "logits"  # "logits": softmax applied here; "probs": the model already outputs probabilities
+    # Leaf photos are refused as "not a leaf" when the produce model names a fruit/vegetable at or above this
+    # confidence. Field-trained models use 0.80: below that the produce model mostly mislabels real leaves
+    # (measured on 60 real photos: wrong refusals at 24-65 %, correct ones at 84-97 %). The PlantVillage lab-photo
+    # model keeps the strict 0.0 (any produce label), because on field photos it raises false alarms that this
+    # gate stops (e.g. a healthy tomato field leaf called late blight at 77 %).
+    leaf_gate: float = 0.80
 
     @property
     def path(self) -> Path:
@@ -113,6 +119,7 @@ PLANTVILLAGE = DiseaseModel(
     architecture="MobileNetV2 1.0, 2.27 M parameters",
     preprocessing="shortest edge 256 bilinear (long side floored), centre crop 224, /255, (x - 0.5) / 0.5",
     resize="short256",
+    leaf_gate=0.0,
     labels=[
         ("apple", "Apple scab"),
         ("apple", "Black rot"),
@@ -371,7 +378,32 @@ _IX: dict[str, tuple[str, list[str], str, int]] = {
         0,
     ),
     "watermelon": ("watermelon", ["Anthracnose", "Downy Mildew", "Healthy", "Mosaic Virus"], "100.0", 0),
-}
+    # Field-trained models that replaced PlantVillage / the crop ViT for these crops after a real-photo comparison
+    # (docs/DISEASE_MODELS.md): they answered more real field photos correctly and refused fewer.
+    "apple": (
+        "apple",
+        ["Apple Scab & Rust", "Gray Spot", "Apple Scab", "Brown Spot", "Alternaria Leaf Spot", "Healthy",
+         "Marssonina Blotch", "Root Rot / Collar Rot"],
+        "99.2",
+        2308,
+    ),
+    "grape": (
+        "grape",
+        ["Anthracnose", "Bacterial Rot", "Black Rot", "Brown Spot", "Downy Mildew", "Esca Black Measles", "Healthy",
+         "Leaf Blight", "Mites", "Powdery Mildew", "Shot Hole"],
+        "94.0",
+        1461,
+    ),
+    "corn": (
+        "maize",
+        ["Common Rust", "Fall Armyworm", "Grasshopper Damage", "Gray Leaf Spot", "Healthy", "Holcus Leaf Spot",
+         "Leaf Beetle", "Lethal Necrosis", "Streak Virus", "Northern Leaf Blight", "Smut"],
+        "92.9",
+        1281,
+    ),
+    "peach": ("peach", ["Bacterial Spot", "Brown Rot", "Healthy", "Leaf Curl"], "98.2", 284),
+    "potato": ("potato", ["Early Blight", "Healthy", "Late Blight"], "96.0", 247),
+}  # fmt: skip
 IX_SHA256: dict[str, str] = {  # checksums of the converted files
     "banana": "035b51739236d76ee5488b227a80992d3e3855fc408889ad8ecb41a716d4c5de",
     "bitter_gourd": "41d3db7d5864de6fb8ddaae94f115e6980f6f9e2179fa0e5b95470e82a67eb30",
@@ -385,6 +417,11 @@ IX_SHA256: dict[str, str] = {  # checksums of the converted files
     "papaya": "d40d0917c73d03f54ccc9498140a899fbb9f19c3ca48aa5fb7a6473fef75ab28",
     "pomegranate": "93d7fa90628b31f6183b029273911db5dd5b7eb17c954731232f2af97a440fbe",
     "watermelon": "9ee68dc9e1f9e0c931768b226436a5d6c614d4c0b30a958ccf891c7815862cdc",
+    "apple": "6375cc490d6697369c419946d1b2ee5f58032ce7587d643a474ea27fef3d4908",
+    "grape": "e009f8d4c7d9bcf34da69b75a54b77582e734357560978895fa38122f97413e6",
+    "maize": "e09642e1beec4f64dbc3659005dd35bb6bcfe21841d154775926465bdfd57dcc",
+    "peach": "1b92324e11bafd2208b139e805d7c2c2d27d76f4d57e9785ac1b2ea41cb4a06f",
+    "potato": "17da303c62a9df7e7b77d64ff2f3b38bb124aa112291f41fad1dbcbaaa069aa8",
 }
 
 
@@ -506,14 +543,17 @@ def normalise_crop(name: str | None) -> str | None:
 
 
 def model_for_crop(crop: str, part: str = "leaf") -> DiseaseModel | None:
-    """Fruit: the fruit model for that crop. Leaf: ViT for the crops it covers; PlantVillage for the rest."""
+    """Fruit: the fruit model for that crop. Leaf: the crop's own field-trained model if there is one, else the ViT
+    for the crops it covers, else PlantVillage."""
     if part == "fruit":
         return FRUIT_MODELS.get(crop)
+    if crop in IX_MODELS:
+        return IX_MODELS[crop]
     if crop in VIT.crops:
         return VIT
     if crop in PLANTVILLAGE.crops:
         return PLANTVILLAGE
-    return IX_MODELS.get(crop)
+    return None
 
 
 def supported_fruits() -> dict[str, str]:
@@ -684,10 +724,13 @@ def screen(data: bytes, crop_name: str | None, part: str = "leaf") -> dict[str, 
     is_produce = produce["outcome"] == "recognized"
     seen = f"produce model: {produce['label']} {produce['confidence']:.0%}" if is_produce else ""
     if part == "leaf":
-        # Rule 4: produce photos are not leaves.
-        checks.append({"rule": "looks_like_leaf", "passed": not is_produce,
-                       "detail": seen or "produce model did not recognise fruit/vegetable"})  # fmt: skip
-        if is_produce:
+        # Rule 4: produce photos are not leaves (how sure the produce model must be depends on the model).
+        refuse = is_produce and float(produce["confidence"]) >= m.leaf_gate
+        detail = seen or "produce model did not recognise fruit/vegetable"
+        if is_produce and not refuse:
+            detail += f" (below the {m.leaf_gate:.0%} needed to refuse a leaf photo)"
+        checks.append({"rule": "looks_like_leaf", "passed": not refuse, "detail": detail})
+        if refuse:
             base["outcome"] = "not_a_leaf"
             return done(
                 f"The photo looks like {produce['label']} (produce), not a leaf. Photograph a single affected leaf."

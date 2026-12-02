@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, replace
 from typing import Any
 
+from app.knowledge.field_models import FIELD_LABELS, FIELD_MORE
 from app.knowledge.fruit_crops import FRUIT_LABELS, FRUIT_MORE
 from app.knowledge.more_crops import EXTRA_CROPS, MORE, MORE_LABELS
 
@@ -690,9 +691,10 @@ ENTRIES: tuple[DiseaseInfo, ...] = (
 ENTRIES = (
     tuple(replace(e, crops=e.crops + EXTRA_CROPS.get(e.key, ())) for e in ENTRIES)
     + tuple(E(*m) for m in MORE)
-    + tuple(
-        E(*m) for m in FRUIT_MORE
-    )  # fruit-photo classes of the multi-fruit model (app.knowledge.fruit_crops)
+    # fruit-photo classes of the multi-fruit model (app.knowledge.fruit_crops)
+    + tuple(E(*m) for m in FRUIT_MORE)
+    # field-trained apple, grape, corn and peach leaf models (app.knowledge.field_models)
+    + tuple(E(*m) for m in FIELD_MORE)
 )
 
 BY_KEY = {e.key: e for e in ENTRIES}
@@ -734,6 +736,7 @@ LABEL_MAP: dict[tuple[str, str], str] = {
     ("wheat", "Yellow (stripe) rust"): "wheat_stripe_rust",
     **MORE_LABELS,
     **FRUIT_LABELS,
+    **FIELD_LABELS,
 }
 
 HEALTHY_GUIDANCE: dict[str, Any] = {
