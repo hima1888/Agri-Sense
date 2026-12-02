@@ -9,6 +9,7 @@ import { pct } from '@/lib/percent'
 import { useAuthedImage } from '@/lib/use-authed-image'
 import { useFilePreview } from '@/lib/use-file-preview'
 import { HealthyPanel, KnowledgePanel, KnowledgeToggle } from './knowledge'
+import { DownloadReportButton } from './report-download'
 import { useDeleteDiseaseCheck, useDiseaseChecks, useDiseaseModels, useScreenLeaf, type DiseaseRecord, type Part, type Screening } from './api'
 
 const GROUPS = [['fruit', 'Fruit crops'], ['vegetable', 'Vegetable crops'], ['field', 'Field crops']] as const
@@ -38,12 +39,16 @@ export function ScreeningResult({ r }: { r: Screening }) {
           {r.confidence != null && ` · model confidence ${pct(r.confidence)}`}
           {r.margin != null && ` · margin ${(r.margin * 100).toFixed(1)} pts`}
         </p>
-        <p className="mt-1 text-xs text-sage-400">
-          {r.saved ? 'Saved to disease-check history.' : 'Not saved.'}
-          {r.saved && r.detection_id != null && (
-            <> <Link to={`/vision/disease-checks/${r.detection_id}/report`} className="ml-1 font-medium text-wheat-300 hover:underline">Open full report (PDF)</Link></>
-          )}
-        </p>
+        <p className="mt-1 text-xs text-sage-400">{r.saved ? 'Saved to disease-check history.' : 'Not saved.'}</p>
+        {r.saved && r.detection_id != null && (
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <DownloadReportButton id={r.detection_id} />
+            <Link to={`/vision/disease-checks/${r.detection_id}/report`} className="text-sm font-medium text-wheat-300 hover:underline">View full report</Link>
+          </div>
+        )}
+        {r.saved && r.outcome === 'possible_disease' && (
+          <p className="mt-2 text-xs text-sage-400">The report includes symptoms, causes and a 5-step action plan: confirm, manage, prevent, sustainable practices and monitoring.</p>
+        )}
       </div>
 
       {r.outcome === 'possible_disease' && (
@@ -113,7 +118,8 @@ function HistoryRow({ d, farmId, zoneName }: { d: DiseaseRecord; farmId: number;
         <p className="text-sage-400">{outcome.replaceAll('_', ' ')} · {pct(d.confidence)}{zoneName ? ` · ${zoneName}` : ''}</p>
         {model && <p className="text-sage-400">{model}</p>}
         <p className="text-sage-400">{new Date(d.detected_at).toLocaleString()}</p>
-        <Link to={`/vision/disease-checks/${d.id}/report`} className="block text-wheat-300 hover:underline">Full report (PDF)</Link>
+        <DownloadReportButton id={d.id} compact />
+        <Link to={`/vision/disease-checks/${d.id}/report`} className="block text-wheat-300 hover:underline">View report</Link>
         {d.knowledge_key && outcome === 'possible_disease' && <KnowledgeToggle k={d.knowledge_key} />}
         <button type="button" className="mt-1.5 text-signal-alert/80 hover:text-signal-alert disabled:opacity-50" disabled={del.isPending} onClick={() => del.mutate(d.id)}>Delete</button>
       </div>
@@ -160,7 +166,7 @@ export function DiseaseSection({ farmId, zones }: { farmId: number; zones: ZoneD
   }
   function submit(e: FormEvent) {
     e.preventDefault()
-    if (!file) return setError('Choose a leaf photo first.')
+    if (!file) return setError(part === 'leaf' ? 'Choose a leaf photo first.' : 'Choose a fruit photo first.')
     if (!crop && zoneId == null) return setError('Choose the crop, or a zone with a crop planted.')
     screen.mutate({ file, crop: crop || null, zoneId, part })
   }
@@ -181,7 +187,7 @@ export function DiseaseSection({ farmId, zones }: { farmId: number; zones: ZoneD
             </div>
             {part === 'fruit' && (
               <p className="text-xs text-sage-400">
-                Fruit checks cover: {crops.join(', ') || 'none installed'} (citrus canker, melanose or healthy). Other fruits need their own model and are not supported yet.
+                Fruit checks cover {crops.length || 'no'} fruit{crops.length === 1 ? '' : 's'}: {crops.join(', ') || 'none installed'}. Photograph one fruit filling most of the frame. Other fruits can be checked from a leaf photo.
               </p>
             )}
             <label className="block text-sm text-sage-200">

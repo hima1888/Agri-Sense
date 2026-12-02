@@ -49,10 +49,10 @@ test('TEST 1+4: a diseased leaf photo goes through the real model; the result an
     await expect(result.getByText('Saved to disease-check history.')).toBeVisible()
 
     // The downloadable report, built from the saved record and the knowledge base.
-    await result.getByRole('link', { name: 'Open full report (PDF)' }).click()
+    await result.getByRole('link', { name: 'View full report' }).click()
     await expect(page.getByRole('heading', { level: 1, name: 'Tomato: Late blight' })).toBeVisible()
     await expect(page.getByRole('heading', { name: /How to overcome it: action plan/ })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Download PDF' })).toBeVisible()
+    await expect(page.getByRole('button', { name: /Download report \(PDF\)/ })).toBeVisible()
     const pdf = await page.pdf({ format: 'A4' }) // what "Save as PDF" produces
     expect(pdf.byteLength).toBeGreaterThan(20_000)
   } finally {
@@ -178,7 +178,7 @@ test('TEST 9: a fruit photo goes through the orange-fruit model; canker is found
     const result = page.getByRole('region', { name: 'Disease result' })
     await expect(result.getByRole('region', { name: 'About Citrus canker' })).toBeVisible()
     await expect(result.getByText('Severity is not estimated for fruit photos.')).toBeVisible()
-    await result.getByRole('link', { name: 'Open full report (PDF)' }).click()
+    await result.getByRole('link', { name: 'View full report' }).click()
     await expect(page.getByRole('heading', { level: 1, name: 'Orange: Citrus canker' })).toBeVisible()
     await expect(page.getByText('not estimated for fruit photos', { exact: true })).toBeVisible()
   } finally {
@@ -199,6 +199,36 @@ test('TEST 10: the crop list is grouped (fruit / vegetable / field) and a banana
     expect((body.model as { key: string }).key).toBe('leaf_banana')
     expect(body.label).toBe('Banana: Black Streak')
     await expect(page.getByRole('region', { name: 'Disease result' }).getByRole('region', { name: /About Black leaf streak/ })).toBeVisible()
+  } finally {
+    if (id != null) expect((await page.request.delete(`${API}/vision/disease-checks/${id}`, { headers: { Authorization: `Bearer ${await token(page)}` } })).status()).toBe(204)
+  }
+})
+
+test('TEST 11: five fruits can be checked; a guava with fruit-fly damage is found and the PDF report downloads', async ({ page }) => {
+  await page.goto('/vision?tab=disease')
+  await page.getByRole('radio', { name: 'Fruit' }).click()
+  const crop = page.getByRole('form', { name: 'Check a leaf for disease' }).locator('select').nth(0)
+  await expect(crop.locator('option')).toHaveText(['From zone', 'apple', 'guava', 'mango', 'orange', 'pomegranate'])
+  await expect(page.getByText(/Fruit checks cover 5 fruits/)).toBeVisible()
+  await page.getByLabel('Photo of one fruit').setInputFiles(photo('guava_fruitfly_fruit.jpg'))
+  await crop.selectOption('guava')
+  const res = page.waitForResponse((r) => r.url().endsWith('/vision/disease-checks') && r.request().method() === 'POST')
+  await page.getByRole('button', { name: 'Check fruit' }).click()
+  const body = (await (await res).json()) as Record<string, unknown>
+  const id = body.detection_id as number | null
+  try {
+    expect((body.model as { key: string }).key).toBe('fruit_effnet')
+    expect(body.label).toBe('Guava: Fruit fly damage')
+    expect(body.knowledge_key).toBe('guava_fruit_fly')
+    const result = page.getByRole('region', { name: 'Disease result' })
+    await expect(result.getByText(/5-step action plan/)).toBeVisible()
+    const download = page.waitForEvent('download')
+    await result.getByRole('button', { name: /Download report \(PDF\)/ }).click()
+    const file = await download
+    expect(file.suggestedFilename()).toBe(`agri-sense-disease-report-${id}.pdf`)
+    const bytes = readFileSync((await file.path())!)
+    expect(bytes.subarray(0, 4).toString()).toBe('%PDF')
+    expect(bytes.byteLength).toBeGreaterThan(10_000)
   } finally {
     if (id != null) expect((await page.request.delete(`${API}/vision/disease-checks/${id}`, { headers: { Authorization: `Bearer ${await token(page)}` } })).status()).toBe(204)
   }

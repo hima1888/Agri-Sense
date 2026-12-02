@@ -14,7 +14,7 @@ from app.knowledge import diseases as knowledge
 from app.models import DiseaseDetection
 from app.schemas.common import Page
 from app.schemas.vision import DiseaseKnowledge, DiseaseModels, DiseaseRecord, DiseaseScreening
-from app.services import access, crud
+from app.services import access, crud, disease_report
 from app.services import disease as svc
 from app.services.vision import image_path, validate_upload
 from app.vision import disease, recognizer
@@ -117,6 +117,25 @@ def check_image(record_id: int, user: CurrentUser, db: DbSession) -> FileRespons
     if path is None:
         raise NotFoundError("Image file not found.")
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.get(
+    "/vision/disease-checks/{record_id}/report.pdf",
+    response_class=Response,
+    responses={200: {"content": {"application/pdf": {}}, "description": "The report as a PDF file."}},
+)
+def check_report_pdf(record_id: int, user: CurrentUser, db: DbSession) -> Response:
+    """Downloadable report: result, how it was decided, symptoms, causes, action plan incl. prevention."""
+    rec = _record(db, user, record_id)
+    pdf = disease_report.build_pdf(rec, image_path(rec.image_uri))
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="agri-sense-disease-report-{rec.id}.pdf"',
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 
 @router.delete("/vision/disease-checks/{record_id}", status_code=204)

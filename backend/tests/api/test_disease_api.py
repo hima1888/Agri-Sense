@@ -20,6 +20,8 @@ WHEAT = (FIX / "wheat_leaf_rust_field.jpg").read_bytes()
 BANANA = (FIX / "banana.jpg").read_bytes()
 ORANGE_CANKER = (FIX / "orange_citrus_canker_fruit.jpg").read_bytes()
 ORANGE_HEALTHY = (FIX / "orange_healthy_fruit.jpg").read_bytes()
+APPLE_ROT = (FIX / "apple_rot_fruit.jpg").read_bytes()
+GUAVA_FLY = (FIX / "guava_fruitfly_fruit.jpg").read_bytes()
 needs_models = pytest.mark.skipif(
     not (disease.model_available(disease.VIT) and disease.model_available(disease.PLANTVILLAGE)),
     reason="disease models not installed (docs/DISEASE_MODELS.md)",
@@ -167,11 +169,17 @@ def screen(client: TestClient, farm_id: int, data: bytes, **form: Any) -> Any:
 
 def test_models_endpoint(api: TestClient) -> None:
     info = ok(api.get(f"{V1}/vision/disease/models"))
-    assert [m["key"] for m in info["models"]][:3] == ["crop_vit", "plantvillage", "orange_fruit"]
-    assert len(info["models"]) == 15 and info["supported_crops"]["mango"] == "leaf_mango"
+    keys = [m["key"] for m in info["models"]]
+    assert keys[:4] == ["crop_vit", "plantvillage", "orange_fruit", "fruit_effnet"]
+    assert len(info["models"]) == 16 and info["supported_crops"]["mango"] == "leaf_mango"
     assert info["crop_groups"]["mango"] == "fruit" and info["crop_groups"]["okra"] == "vegetable"
-    assert info["supported_fruits"] == {"orange": "orange_fruit"} and info["models"][2]["part"] == "fruit"
+    assert info["supported_fruits"] == {
+        "apple": "fruit_effnet", "guava": "fruit_effnet", "mango": "fruit_effnet",
+        "orange": "orange_fruit", "pomegranate": "fruit_effnet",
+    }  # fmt: skip
+    assert info["models"][2]["part"] == "fruit" and info["models"][3]["part"] == "fruit"
     assert "orange" in info["models"][1]["used_for"] and info["models"][2]["used_for"] == ["orange"]
+    assert info["models"][3]["used_for"] == ["apple", "guava", "mango", "pomegranate"]
     assert (
         info["supported_crops"]["rice"] == "crop_vit" and info["supported_crops"]["tomato"] == "plantvillage"
     )
@@ -254,9 +262,12 @@ needs_fruit_model = pytest.mark.skipif(
 def test_fruit_routing_and_unsupported_fruit(fake_run: Any) -> None:
     assert disease.model_for_crop("orange", "fruit") is disease.ORANGE_FRUIT
     assert disease.model_for_crop("orange", "leaf") is disease.PLANTVILLAGE  # citrus greening, a leaf model
-    assert disease.model_for_crop("apple", "fruit") is None
-    r = disease.screen(BANANA, "apple", "fruit")
-    assert r["outcome"] == "unsupported_crop" and "Supported for fruits: orange" in r["reason"]
+    for fruit in ("apple", "guava", "mango", "pomegranate"):
+        assert disease.model_for_crop(fruit, "fruit") is disease.FRUIT_MULTI
+    assert disease.model_for_crop("banana", "fruit") is None
+    r = disease.screen(BANANA, "banana", "fruit")
+    assert r["outcome"] == "unsupported_crop"
+    assert "Supported for fruits: apple, guava, mango, orange, pomegranate" in r["reason"]
     with pytest.raises(ValueError):
         disease.screen(BANANA, "orange", "stem")
 
@@ -296,6 +307,145 @@ def test_real_orange_model_on_real_fruit_photos(api: TestClient, farm: dict[str,
     assert rec["explanation"]["part"] == "fruit" and rec["knowledge_key"] == "citrus_canker"
     well = ok(screen(api, farm["id"], ORANGE_HEALTHY, crop="orange", part="fruit"), 201)
     assert (well["outcome"], well["label"]) == ("possible_healthy", "Orange: healthy")
+
+
+# --- fruit (apple, guava, mango, pomegranate: multi-fruit EfficientNet) ------------------
+needs_multi_fruit_model = pytest.mark.skipif(
+    not disease.model_available(disease.FRUIT_MULTI), reason="multi-fruit model not installed"
+)
+
+
+def test_multi_fruit_preprocessing_is_raw_nhwc_and_probs_are_not_softmaxed_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    img = Image.new("RGB", (300, 200), (200, 100, 50))
+    x = disease.preprocess(disease.FRUIT_MULTI, img)
+    assert x.shape == (1, 224, 224, 3) and x.dtype == np.float32
+    assert float(x.max()) == 200.0 and float(x.min()) == 50.0  # raw 0-255, no normalisation
+
+    class Session:
+        def run(self, _out: Any, feeds: dict[str, np.ndarray]) -> list[np.ndarray]:
+            assert set(feeds) == {"pixel_values"}
+            p = np.zeros((1, len(disease.FRUIT_MULTI.labels)), np.float32)
+            p[0, 0], p[0, 1] = 0.75, 0.25
+            return [p]
+
+    monkeypatch.setattr(disease, "_session", lambda m: Session())
+    probs = disease.run(disease.FRUIT_MULTI, img)
+    assert probs[0] == pytest.approx(0.75) and probs[1] == pytest.approx(0.25)  # used as is
+
+
+def test_multi_fruit_rules_and_wrong_fruit_detection(fake_run: Any) -> None:
+    fake_run["p"] = lambda m: probs_for(m, {("guava", "Fruit fly damage"): 0.9})
+    r = disease.screen(GUAVA_FLY, "guava", "fruit")
+    assert (r["outcome"], r["label"], r["model"]["key"]) == (
+        "possible_disease",
+        "Guava: Fruit fly damage",
+        "fruit_effnet",
+    )
+    fake_run["p"] = lambda m: probs_for(m, {("apple", "Fruit rot (black / bitter rot)"): 0.95})
+    r = disease.screen(APPLE_ROT, "pomegranate", "fruit")  # the model says it is an apple
+    assert r["outcome"] == "cannot_identify" and "an apple class, not pomegranate" in r["reason"]
+
+
+@pytest.mark.parametrize(
+    ("crop", "seen", "refused"),
+    [
+        ("guava", "fig", False),  # look-alike labels say nothing about guava, mango or apple
+        ("apple", "pomegranate", False),
+        ("mango", "apple (Granny Smith)", False),
+        ("apple", "spaghetti squash", False),
+        ("mango", "banana", True),  # a clearly different fruit is refused
+        ("apple", "orange", True),
+        ("orange", "pomegranate", True),  # orange keeps the strict rule
+    ],
+)
+def test_fruit_gate_ignores_lookalike_labels(
+    fake_run: Any, monkeypatch: pytest.MonkeyPatch, crop: str, seen: str, refused: bool
+) -> None:
+    monkeypatch.setattr(
+        recognizer,
+        "recognize",
+        lambda data, explain=True: {"outcome": "recognized", "label": seen, "confidence": 0.8},
+    )
+    fake_run["p"] = lambda m: probs_for(m, {(crop, None): 0.9})
+    r = disease.screen(APPLE_ROT, crop, "fruit")
+    assert (r["outcome"] == "not_a_leaf") is refused
+    assert r["checks"][1] == {
+        "rule": "looks_like_chosen_fruit",
+        "passed": not refused,
+        "detail": f"produce model: {seen} 80%",
+    }
+
+
+@needs_multi_fruit_model
+def test_real_multi_fruit_model_on_real_fruit_photos(api: TestClient, farm: dict[str, Any]) -> None:
+    fly = ok(screen(api, farm["id"], GUAVA_FLY, crop="guava", part="fruit"), 201)
+    assert (fly["outcome"], fly["label"], fly["knowledge_key"]) == (
+        "possible_disease",
+        "Guava: Fruit fly damage",
+        "guava_fruit_fly",
+    )
+    assert fly["confidence"] > 0.9 and "Bactrocera" in fly["knowledge"]["pathogen"]
+    rot = ok(screen(api, farm["id"], APPLE_ROT, crop="apple", part="fruit"), 201)
+    assert (rot["outcome"], rot["label"], rot["knowledge_key"]) == (
+        "possible_disease",
+        "Apple: Fruit rot (black / bitter rot)",
+        "apple_fruit_rot",
+    )
+
+
+# --- downloadable PDF report -------------------------------------------------------
+def test_pdf_report_download(api: TestClient, farm: dict[str, Any], fake_run: Any) -> None:
+    fake_run["p"] = lambda m: probs_for(m, {("guava", "Fruit fly damage"): 0.9})
+    sick = ok(screen(api, farm["id"], GUAVA_FLY, crop="guava", part="fruit"), 201)
+    res = api.get(f"{V1}/vision/disease-checks/{sick['detection_id']}/report.pdf")
+    assert res.status_code == 200 and res.headers["content-type"] == "application/pdf"
+    assert res.content.startswith(b"%PDF") and len(res.content) > 5000  # includes the photo
+    assert f"agri-sense-disease-report-{sick['detection_id']}.pdf" in res.headers["content-disposition"]
+    assert res.headers["cache-control"] == "private, no-store"
+    variants = [
+        ("healthy", {("guava", None): 0.9}),
+        ("uncertain", {("guava", None): 0.5, ("guava", "Anthracnose"): 0.4}),
+    ]
+    for kind, spec in variants:
+        fake_run["p"] = lambda m, spec=spec: probs_for(m, spec)
+        rec = ok(screen(api, farm["id"], GUAVA_FLY, crop="guava", part="fruit"), 201)
+        pdf = api.get(f"{V1}/vision/disease-checks/{rec['detection_id']}/report.pdf")
+        assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF"), kind
+    assert api.get(f"{V1}/vision/disease-checks/999999/report.pdf").status_code == 404
+
+
+def test_pdf_report_without_photo_and_text_cleaning() -> None:
+    from datetime import UTC, datetime
+
+    from app.models import DiseaseDetection
+    from app.services import disease_report
+
+    label = "Mango: Stem-end rot (Lasiodiplodia)"
+    rec = DiseaseDetection(
+        id=7,
+        disease_label=label,
+        is_healthy=False,
+        confidence=0.81,
+        severity="low",
+        affected_area_pct=None,
+        top_k=[{"label": label, "confidence": 0.81}],
+        detected_at=datetime(2026, 12, 2, 10, 0, tzinfo=UTC),
+        explanation={
+            "part": "leaf",
+            "outcome": "possible_disease",
+            "crop": "mango",
+            "crop_source": "zone",
+            "margin": 0.7,
+            "model": {"name": "fruit-disease-efficientnet-b0", "version": "v"},
+            "checks": [{"rule": "crop_supported", "passed": True, "detail": "mango \u2265 ok"}],
+            "reason": "Passed all checks.",
+            "limitations": ["Screening aid only."],
+        },
+    )
+    assert disease_report.build_pdf(rec, FIX / "missing.jpg").startswith(b"%PDF")  # no photo: still valid
+    assert disease_report._t("a \u2265 b & <c>") == "a &gt;= b &amp; &lt;c&gt;"
 
 
 # --- fruit and vegetable crops (ixrbhii leaf models) --------------------------------

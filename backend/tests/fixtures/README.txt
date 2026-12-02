@@ -7,3 +7,5 @@ orange_citrus_canker_fruit.jpg: "Citrus Canker (49949888707).jpg", USDA APHIS, W
 orange_healthy_fruit.jpg: "Mandarin Oranges (Citrus Reticulata).jpg" by Joe Ravi, Wikimedia Commons; CC BY-SA 3.0; 800 px wide, unmodified otherwise.
 banana_black_streak_leaf.jpg: "Banana- Black leaf streak (Black Sigatoka).jpg", Plant pests and diseases, Wikimedia Commons; CC0; 800 px wide.
 brinjal_cercospora_leaf.jpg: "Cercospora Leaf Spot on Eggplant.jpg" by Scot Nelson, Wikimedia Commons; CC0; 800 px wide.
+apple_rot_fruit.jpg: test-images/Tao_Thoi_qua.jpg from huggingface.co/thietnt/Fruit_Disease_EfficientNetB0 (MIT licence, (c) the repository author); converted to JPEG, at most 640 px.
+guava_fruitfly_fruit.jpg: test-images/Oi_ruoi_duc.webp from huggingface.co/thietnt/Fruit_Disease_EfficientNetB0 (MIT licence, (c) the repository author); converted to JPEG.

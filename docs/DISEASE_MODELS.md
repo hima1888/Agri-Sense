@@ -176,3 +176,35 @@ Real field photos (Wikimedia Commons, CC0 / public domain / CC BY), through the 
 | Cucumber downy mildew | downy mildew | Angular Leaf Spot 67.5 %, **wrong** |
 
 7 photos is a smoke test, not an accuracy measurement: 4 right, 1 partly right, 1 refused, 1 wrong.
+
+## Fruit: apple, guava, mango and pomegranate (multi-fruit EfficientNet, added later)
+
+* Source: [thietnt/Fruit_Disease_EfficientNetB0](https://huggingface.co/thietnt/Fruit_Disease_EfficientNetB0), MIT,
+  Keras EfficientNet-B0 exported to TFLite, trained on **fruit photos**; self-reported 88.6 % test accuracy (F1 88.5 %).
+* 17 classes: apple (Marssonina blotch, fruit rot, scab, healthy), guava (anthracnose, fruit fly damage, healthy),
+  mango (Alternaria, anthracnose, black mould rot, stem-end rot, healthy), pomegranate (Alternaria, anthracnose,
+  bacterial blight, Cercospora, healthy). Six new knowledge entries cover the classes the knowledge base lacked.
+* Conversion: `backend/scripts/convert_fruit_effnet.py` (tf2onnx, opset 17, 6.2 MB, float). Input 224 x 224 raw
+  0-255 RGB, NHWC; output is already softmax, so the app does not apply softmax again. Max |TFLite - ONNX| on the
+  photos below: 0.015.
+* Fruit gate: the ImageNet produce model has no guava or mango class and often calls diseased or unfamiliar fruit
+  "fig", "pomegranate", "Granny Smith" or a squash. For these four crops those look-alike labels no longer refuse
+  the photo; a clearly different fruit or a vegetable still does (orange keeps the strict rule). The model's own
+  crop check then catches the rest (for example an apple photo checked as pomegranate is "cannot identify").
+
+Smoke test through the app (not an accuracy measurement):
+
+| Photo | Truth | App result |
+|---|---|---|
+| Publisher's 6 sample photos (healthy guava, guava fruit fly, healthy apple, apple rot, mango anthracnose, healthy mango) | as named | all 6 correct (83 to 100 %) |
+| Apple scab on fruit (Wikimedia Commons) | scab | Apple scab 99.9 %, correct |
+| Mango anthracnose on fruit (Wikimedia Commons) | anthracnose | Anthracnose 71.4 %, correct |
+| Apple black rot close-up (Wikimedia Commons) | rot | healthy 86.9 %, **wrong** |
+| Orange photo checked as apple; banana checked as mango | wrong fruit | refused by the fruit gate, correct |
+
+## Downloadable report
+
+`GET /vision/disease-checks/{id}/report.pdf` returns the report as a PDF file (reportlab, built on the server):
+the photo, the result, how it was decided (checks and top classes), the disease, symptoms, causes, a 5-step action
+plan (confirm, manage now, prevent it coming back, sustainable practices, keep monitoring), when to seek advice and
+the limitations. The app shows a **Download report (PDF)** button on each result, in the history and on the report page.

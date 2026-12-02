@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { FormAlert } from '@/components/ui/form'
 import { FullPageSpinner } from '@/features/auth/RequireAuth'
 import { useDiseaseKnowledge } from '@/features/disease/api'
+import { DownloadReportButton } from '@/features/disease/report-download'
 import { apiGet } from '@/lib/api-client'
 import { pct } from '@/lib/percent'
 import { useAuthedImage } from '@/lib/use-authed-image'
@@ -81,11 +82,11 @@ export function DiseaseReportPage() {
     <div className="print-sheet mx-auto max-w-4xl px-4 py-10 sm:px-6">
       <div className="no-print mb-6 flex flex-wrap items-center gap-2">
         <Link to="/vision?tab=disease" className="text-sm text-sage-400 hover:text-paper">← Back to disease checks</Link>
-        <button type="button" className="ml-auto rounded-full bg-paper px-4 py-2 text-sm font-medium text-ink-900" onClick={() => window.print()}>
-          Download PDF
-        </button>
+        <span className="ml-auto flex items-center gap-3">
+          <button type="button" className="text-sm text-sage-300 hover:text-paper" onClick={() => window.print()}>Print</button>
+          <DownloadReportButton id={r.id} />
+        </span>
       </div>
-      <p className="no-print mb-6 text-xs text-sage-400">In the print dialog, choose “Save as PDF” as the destination.</p>
 
       <header className="border-b border-white/10 pb-5">
         <p className="eyebrow">AGRI-SENSE · Plant disease screening report</p>

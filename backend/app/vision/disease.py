@@ -56,6 +56,9 @@ class DiseaseModel:
     )
     mean: tuple[float, float, float] = (0.5, 0.5, 0.5)
     std: tuple[float, float, float] = (0.5, 0.5, 0.5)
+    pixels: str = "normalised"  # "normalised": /255 then (x - mean) / std, NCHW; "raw_nhwc": 0-255 RGB, NHWC
+    resample: str = "bilinear"  # resize filter used by the model's own preprocessing
+    output: str = "logits"  # "logits": softmax applied here; "probs": the model already outputs probabilities
 
     @property
     def path(self) -> Path:
@@ -176,6 +179,49 @@ ORANGE_FRUIT = DiseaseModel(
         "Weights compressed to int8 to fit the server; see docs/DISEASE_MODELS.md for the measured drift.",
     ],
     part="fruit",
+)
+
+# Multi-fruit model (apple, guava, mango, pomegranate FRUIT photos), converted by scripts/convert_fruit_effnet.py.
+FRUIT_MULTI = DiseaseModel(
+    key="fruit_effnet",
+    name="fruit-disease-efficientnet-b0",
+    version="hf-thietnt-tflite-onnx17",
+    file="fruit_effnet_b0.onnx",
+    sha256="cd3a66ac487aff370177a7d5da1c78aea972066d941a1a11e70db4c2b047e0e1",
+    source="https://huggingface.co/thietnt/Fruit_Disease_EfficientNetB0",
+    weights_source="model/EfficientNetB0_model.tflite (main), converted to ONNX opset 17 with tf2onnx",
+    licence="MIT",
+    architecture="EfficientNet-B0 (Keras), about 4 M parameters",
+    preprocessing="resize to 224x224 bicubic, raw 0-255 RGB, NHWC (EfficientNet rescales inside the model)",
+    labels=[
+        ("apple", "Marssonina blotch"),
+        ("apple", None),
+        ("apple", "Fruit rot (black / bitter rot)"),
+        ("apple", "Apple scab"),
+        ("guava", "Anthracnose"),
+        ("guava", "Fruit fly damage"),
+        ("guava", None),
+        ("mango", "Alternaria black spot"),
+        ("mango", "Anthracnose"),
+        ("mango", "Black mould rot (Aspergillus)"),
+        ("mango", None),
+        ("mango", "Stem-end rot (Lasiodiplodia)"),
+        ("pomegranate", "Alternaria"),
+        ("pomegranate", "Anthracnose"),
+        ("pomegranate", "Bacterial Blight"),
+        ("pomegranate", "Cercospora"),
+        ("pomegranate", None),
+    ],
+    published_accuracy="88.6 % self-reported test accuracy (F1 88.5 %) on its own fruit-photo dataset; unverified",
+    limitations=[
+        "Fruit photos of apple, guava, mango and pomegranate only; it has no 'other fruit' class.",
+        "Our check: the publisher's 6 sample photos were all right; of 3 independent disease photos, 2 were right "
+        "(an apple black-rot close-up was called healthy).",
+    ],
+    part="fruit",
+    pixels="raw_nhwc",
+    resample="bicubic",
+    output="probs",
 )
 
 # ixrbhii ConvNeXt-Small leaf models (CC BY 4.0), converted by scripts/convert_leaf_models.py.
@@ -368,10 +414,10 @@ def _ix_model(crop: str) -> DiseaseModel:
     )
 
 
-MODELS = {m.key: m for m in (VIT, PLANTVILLAGE, ORANGE_FRUIT)}
+MODELS = {m.key: m for m in (VIT, PLANTVILLAGE, ORANGE_FRUIT, FRUIT_MULTI)}
 IX_MODELS = {c: _ix_model(c) for c in _IX}
 MODELS.update({m.key: m for m in IX_MODELS.values()})
-FRUIT_MODELS = {c: m for m in (ORANGE_FRUIT,) for c in m.crops}
+FRUIT_MODELS = {c: m for m in (ORANGE_FRUIT, FRUIT_MULTI) for c in m.crops}
 PARTS = ("leaf", "fruit")
 CROP_ALIASES = {
     "maize": "corn", "capsicum": "bell pepper", "sweet pepper": "bell pepper", "paddy": "rice",
@@ -417,6 +463,31 @@ CROP_GROUPS: dict[str, str] = {
     },
     **{c: "field" for c in ("corn", "rice", "soybean", "wheat")},
 }
+
+# Fruit gate: ImageNet produce labels that diseased or unfamiliar round fruit is often mistaken for. For the
+# multi-fruit model's crops these say nothing about the fruit, so they are not grounds to refuse the photo
+# (measured: healthy guava -> "fig", apple -> "pomegranate", mango -> "apple (Granny Smith)", rotten apple ->
+# "spaghetti squash"). The orange model keeps the strict rule: any other produce label is refused.
+FRUIT_LOOKALIKES = frozenset(
+    {
+        "fig",
+        "custard apple",
+        "jackfruit",
+        "pomegranate",
+        "apple (Granny Smith)",
+        "spaghetti squash",
+        "acorn squash",
+        "butternut squash",
+    }
+)
+
+
+def fruit_labels_ok(crop: str) -> frozenset[str]:
+    """Produce-recognizer labels that do not contradict the chosen fruit."""
+    if crop == "orange":
+        return frozenset({"orange"})
+    return FRUIT_LOOKALIKES | {crop}
+
 
 COMMON_LIMITATIONS = [
     "Screening aid only, not a diagnosis. Confirm with an agronomist or extension officer before any treatment.",
@@ -499,7 +570,8 @@ def _session(m: DiseaseModel) -> Any:
 def preprocess(m: DiseaseModel, img: Image.Image) -> np.ndarray:
     """Matches each model's own image processor (Hugging Face or timm)."""
     if m.resize == "square":
-        img = img.resize((224, 224), Image.Resampling.BILINEAR)
+        filt = Image.Resampling.BICUBIC if m.resample == "bicubic" else Image.Resampling.BILINEAR
+        img = img.resize((224, 224), filt)
     else:
         size = 256 if m.resize == "short256" else 224
         w, h = img.size
@@ -512,13 +584,18 @@ def preprocess(m: DiseaseModel, img: Image.Image) -> np.ndarray:
         img = img.resize((nw, nh), Image.Resampling.BILINEAR)
         left, top = (nw - 224) // 2, (nh - 224) // 2
         img = img.crop((left, top, left + 224, top + 224))
+    if m.pixels == "raw_nhwc":
+        return np.asarray(np.asarray(img, dtype=np.float32)[None], dtype=np.float32)
     a = np.asarray(img, dtype=np.float32) / 255.0
     mean, std = np.asarray(m.mean, dtype=np.float32), np.asarray(m.std, dtype=np.float32)
     return np.asarray(((a - mean) / std).transpose(2, 0, 1)[None], dtype=np.float32)
 
 
 def run(m: DiseaseModel, img: Image.Image) -> np.ndarray:
-    logits = _session(m).run(None, {"pixel_values": preprocess(m, img)})[0][0]
+    out = _session(m).run(None, {"pixel_values": preprocess(m, img)})[0][0]
+    if m.output == "probs":
+        return np.asarray(out / out.sum(), dtype=np.float64)
+    logits = out
     e = np.exp(logits - np.max(logits))
     return np.asarray(e / e.sum())
 
@@ -617,7 +694,7 @@ def screen(data: bytes, crop_name: str | None, part: str = "leaf") -> dict[str, 
             )
     else:
         # Rule 4 (fruit): refuse when the produce model confidently sees a different fruit or vegetable.
-        other = is_produce and produce["label"] != crop
+        other = is_produce and produce["label"] not in fruit_labels_ok(crop)
         checks.append({"rule": "looks_like_chosen_fruit", "passed": not other,
                        "detail": seen or "produce model named no fruit (diseased fruit often is not recognised)"})  # fmt: skip
         if other:
@@ -641,7 +718,8 @@ def screen(data: bytes, crop_name: str | None, part: str = "leaf") -> dict[str, 
     checks.append({"rule": "model_agrees_on_crop", "passed": same_crop,
                    "detail": f"model top-1: {label_text(m, top)} {p1:.1%}"})  # fmt: skip
     if not same_crop:
-        why = "the model's 'Invalid' class" if top_crop is None else f"a {top_crop} class"
+        article = "an" if (top_crop or "")[:1] in "aeiou" else "a"
+        why = "the model's 'Invalid' class" if top_crop is None else f"{article} {top_crop} class"
         return done(f"Cannot reliably identify: the model's top answer is {why}, not {crop}.")
 
     # Rule 3: confidence and margin.
