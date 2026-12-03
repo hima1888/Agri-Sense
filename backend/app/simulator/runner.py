@@ -19,7 +19,10 @@ from app.services.readings import READINGS_EVENT, events_by_farm
 from app.simulator.engine import SimulatorEngine
 
 logger = logging.getLogger("agri_sense.simulator")
-GAP_MAX = timedelta(hours=24)
+# Kept small: on a free host (a fraction of one CPU) a long catch-up starved the health check, the host
+# restarted the server, and the uncommitted catch-up began again (a restart loop).
+GAP_MAX = timedelta(hours=6)
+GAP_START_DELAY_S = 30  # let the server pass its first health checks before catching up
 GAP_STEP = timedelta(minutes=10)
 
 
@@ -75,7 +78,7 @@ class SimulatorRunner:
                     continue
                 inserted += int(self.engine.backfill(db, farm_id, start, end, step)["inserted"])
                 self.engine.forget_farm(farm_id)
-            db.commit()
+                db.commit()  # per farm: progress survives a restart
         if inserted:
             logger.info("Simulator filled %s readings missed while the server was idle", inserted)
         return inserted
@@ -85,6 +88,7 @@ class SimulatorRunner:
         logger.info("Sensor simulator started (every %ss)", self.interval)
         try:
             try:
+                await asyncio.sleep(GAP_START_DELAY_S)
                 await asyncio.to_thread(self.fill_gaps)
             except Exception:  # never block live readings on the catch-up
                 logger.exception("Simulator gap fill failed")
